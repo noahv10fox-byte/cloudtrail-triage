@@ -13,7 +13,12 @@ from typing import Any
 
 from cloudtrail_triage import __version__
 from cloudtrail_triage.analyzer import audit
-from cloudtrail_triage.gate import add_common_arguments, finish_output
+from cloudtrail_triage.gate import (
+    add_common_arguments,
+    finish_output,
+    load_config,
+    resolve_min_severity,
+)
 from cloudtrail_triage.parser import ParsedCloudTrail, merge, parse_text
 
 PROG = "cloudtrail-triage"
@@ -70,6 +75,12 @@ def read_maybe_gzip(path: Path) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    min_severity = resolve_min_severity(args, config)
     parsed = ParsedCloudTrail()
     errors: list[dict[str, str]] = []
     scanned = 0
@@ -83,7 +94,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         scanned += 1
         merge(parsed, parse_text(text, source=raw_path))
-    result = audit(parsed.events, min_severity=args.min_severity)
+    result = audit(parsed.events, min_severity=min_severity)
     result["summary"]["malformed_lines"] = len(parsed.malformed_lines)
     return finish_output(
         result,
@@ -93,4 +104,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         render_text,
         scanned=scanned,
         errors=errors,
+        config=config,
     )

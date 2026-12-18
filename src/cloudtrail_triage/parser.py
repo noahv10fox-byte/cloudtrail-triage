@@ -24,9 +24,28 @@ class ParsedCloudTrail:
     malformed_lines: list[tuple[str, int, str]] = field(default_factory=list)
 
 
+def _unwrap_message(item: Any) -> Any:
+    """Unwrap CloudWatch Logs subscription payloads that carry JSON in message."""
+    if not isinstance(item, dict):
+        return item
+    nested = item.get("message")
+    if isinstance(nested, str) and nested.strip().startswith("{"):
+        try:
+            decoded = json.loads(nested)
+        except json.JSONDecodeError:
+            return item
+        if isinstance(decoded, dict) and ("eventName" in decoded or "Records" in decoded):
+            return decoded
+    detail = item.get("detail")
+    if isinstance(detail, dict) and "eventName" in detail:
+        return detail
+    return item
+
+
 def _flatten_records(item: Any, source: str, line: int) -> tuple[list[CloudTrailEvent], int]:
     events: list[CloudTrailEvent] = []
     malformed = 0
+    item = _unwrap_message(item)
     if isinstance(item, dict):
         records = item.get("Records")
         if isinstance(records, list):
@@ -62,6 +81,7 @@ def parse_text(text: str, source: str = "<stdin>") -> ParsedCloudTrail:
         except json.JSONDecodeError:
             payload = None
         if payload is not None:
+            payload = _unwrap_message(payload)
             if isinstance(payload, dict) and "Records" in payload:
                 records = payload["Records"]
                 if not isinstance(records, list):

@@ -30,6 +30,7 @@ IAM_CHANGE_EVENTS = {
     "UpdateAccessKey",
     "UpdateAssumeRolePolicy",
     "UpdateLoginProfile",
+    "DisableMFADevice",
 }
 TAMPER_EVENTS = {
     "cloudtrail.amazonaws.com": {"DeleteTrail", "PutEventSelectors", "StopLogging", "UpdateTrail"},
@@ -43,6 +44,10 @@ TAMPER_EVENTS = {
         "DeleteDetector",
         "DisassociateFromMasterAccount",
         "UpdateDetector",
+    },
+    "securityhub.amazonaws.com": {
+        "DisableSecurityHub",
+        "DisassociateFromAdministratorAccount",
     },
     "kms.amazonaws.com": {"DisableKey", "PutKeyPolicy", "ScheduleKeyDeletion"},
 }
@@ -63,6 +68,7 @@ POLICY_EVENTS = {
     "PutUserPolicy",
 }
 FLOW_LOG_EVENTS = {"DeleteFlowLogs", "DeleteTransitGatewayFlowLogs"}
+LOGIN_FAILURES_PER_IP = 5
 
 
 def _contains_star(value: Any) -> bool:
@@ -211,6 +217,7 @@ def audit(events: list[CloudTrailEvent], min_severity: str = "low") -> dict[str,
     """Analyze events and return a JSON-ready report."""
 
     findings: list[dict[str, Any]] = []
+    failed_logins: dict[str, list[CloudTrailEvent]] = {}
     for event in events:
         data = event.data
         event_name = _text(data.get("eventName"))
@@ -246,6 +253,8 @@ def audit(events: list[CloudTrailEvent], min_severity: str = "low") -> dict[str,
                 )
         elif event_name == "ConsoleLogin" and console_result == "Failure":
             findings.append(_finding(event, "console_login_failure", "low", "console login failed"))
+            source_ip = _text(data.get("sourceIPAddress")) or "unknown"
+            failed_logins.setdefault(source_ip, []).append(event)
 
         if event_source == "iam.amazonaws.com" and event_name in IAM_CHANGE_EVENTS:
             findings.append(_finding(event, "iam_change", "high", f"IAM change: {event_name}"))
@@ -346,6 +355,56 @@ def audit(events: list[CloudTrailEvent], min_severity: str = "low") -> dict[str,
                     f"VPC flow log deleted: {event_name}",
                 )
             )
+
+        if event_source == "secretsmanager.amazonaws.com" and event_name == "GetSecretValue":
+            findings.append(_finding(event, "secret_access", "medium", "secret value was read"))
+
+        if event_source == "ssm.amazonaws.com" and event_name == "SendCommand":
+            findings.append(
+                _finding(
+                    event,
+                    "remote_command_execution",
+                    "high",
+                    "SSM SendCommand executed remote commands on an instance",
+                )
+            )
+
+        if event_source == "lambda.amazonaws.com" and event_name == "CreateFunctionUrlConfig":
+            auth_type = _text(_dict(request).get("authType"))
+            if auth_type.upper() == "NONE":
+                findings.append(
+                    _finding(
+                        event,
+                        "lambda_public_url",
+                        "high",
+                        "Lambda function URL created with authType NONE",
+                    )
+                )
+
+        if event_source == "lambda.amazonaws.com" and event_name == "AddPermission":
+            request_dict = _dict(request)
+            principal = _text(request_dict.get("principal"))
+            if _principal_is_public(principal):
+                findings.append(
+                    _finding(
+                        event,
+                        "lambda_public_access",
+                        "high",
+                        "Lambda permission grants access to a public principal",
+                    )
+                )
+
+    for source_ip, attempts in failed_logins.items():
+        if len(attempts) >= LOGIN_FAILURES_PER_IP:
+            first = attempts[0]
+            finding = _finding(
+                first,
+                "console_login_bruteforce",
+                "medium",
+                f"{len(attempts)} failed console logins from {source_ip}",
+            )
+            finding["count"] = len(attempts)
+            findings.append(finding)
 
     threshold = SEVERITY_RANK.get(min_severity, 2)
     filtered = [item for item in findings if SEVERITY_RANK[item["severity"]] <= threshold]
