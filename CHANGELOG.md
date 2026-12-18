@@ -2,14 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.1.0] - 2026-12-16
+## [0.2.0] - 2026-12-18
 
 ### Added
 
-- Parse CloudTrail JSON documents (`Records`), arrays, single events, and NDJSON exports.
-- Detect root activity, successful console logins without MFA, failed console logins, sensitive IAM changes, logging/detection/key tampering, public S3 access, and ingress open to the internet.
-- Severity levels, `--min-severity`, and `--fail-on-findings`.
-- Text and JSON reports.
-- CLI entry point `cloudtrail-triage`.
+- Added transparent gzip and NDJSON reading using magic bytes.
+- Added `access_denied`, `s3_encryption_removed`, `policy_wildcard`, and `flow_log_change` rules.
+- Added common CI gate: `--format text|json|sarif`, `--fail-on`, `--min-severity`, `--ignore`, `--baseline`/`--write-baseline`.
 
+### Changed
+
+- Raised the coverage gate to 90% branch coverage and added gate, fuzz, and edge-case tests.
+- Updated README with new input formats, gate options, a real output example, and declared limits.
+
+## [0.1.0] - 2026-12-16
+
+Initial release.
+
+[0.2.0]: https://github.com/noahv10fox-byte/cloudtrail-triage/releases/tag/v0.2.0
 [0.1.0]: https://github.com/noahv10fox-byte/cloudtrail-triage/releases/tag/v0.1.0

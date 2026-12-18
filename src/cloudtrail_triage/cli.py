@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import argparse
-import json
+import contextlib
+import gzip
 import sys
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from cloudtrail_triage import __version__
 from cloudtrail_triage.analyzer import audit
+from cloudtrail_triage.gate import add_common_arguments, finish_output
 from cloudtrail_triage.parser import ParsedCloudTrail, merge, parse_text
+
+PROG = "cloudtrail-triage"
 
 
 def _principal(finding: dict[str, Any]) -> str:
@@ -21,23 +26,15 @@ def _principal(finding: dict[str, Any]) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="cloudtrail-triage",
+        prog=PROG,
         description="Triage AWS CloudTrail JSON exports for risky activity.",
     )
-    parser.add_argument("files", nargs="+", help="CloudTrail JSON or NDJSON files to analyze.")
-    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     parser.add_argument(
-        "--min-severity",
-        choices=("low", "medium", "high"),
-        default="low",
-        help="Only report findings at or above this severity (default: low).",
+        "files",
+        nargs="+",
+        help="CloudTrail JSON, NDJSON, or gzip-compressed exports to analyze.",
     )
-    parser.add_argument(
-        "--fail-on-findings",
-        action="store_true",
-        help="Exit with status 1 when at least one finding is reported.",
-    )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    add_common_arguments(parser, __version__, PROG)
     return parser
 
 
@@ -61,6 +58,15 @@ def render_text(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def read_maybe_gzip(path: Path) -> str:
+    """Read a text or gzip-compressed export as UTF-8 text."""
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        with contextlib.suppress(OSError, EOFError, zlib.error):
+            raw = gzip.decompress(raw)
+    return raw.decode("utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -70,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for raw_path in args.files:
         path = Path(raw_path)
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read_maybe_gzip(path)
         except OSError as exc:
             errors.append({"path": raw_path, "error": str(exc)})
             print(f"warning: {raw_path}: {exc}", file=sys.stderr)
@@ -78,15 +84,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         scanned += 1
         merge(parsed, parse_text(text, source=raw_path))
     result = audit(parsed.events, min_severity=args.min_severity)
-    result["summary"]["files_scanned"] = scanned
     result["summary"]["malformed_lines"] = len(parsed.malformed_lines)
-    result["errors"] = errors
-    if args.json:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-    else:
-        print(render_text(result))
-    if scanned == 0 and errors:
-        return 2
-    if args.fail_on_findings and result["findings"]:
-        return 1
-    return 0
+    return finish_output(
+        result,
+        args,
+        PROG,
+        __version__,
+        render_text,
+        scanned=scanned,
+        errors=errors,
+    )

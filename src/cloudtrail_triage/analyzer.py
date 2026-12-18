@@ -48,6 +48,60 @@ TAMPER_EVENTS = {
 }
 PUBLIC_ACL_TOKENS = {"public-read", "public-read-write", "authenticated-read"}
 PUBLIC_GRANT_TOKENS = {"allusers", "authenticatedusers"}
+DENIED_CODES = {
+    "accessdenied",
+    "accessdeniedexception",
+    "client.unauthorizedoperation",
+    "forbidden",
+    "unauthorizedoperation",
+}
+POLICY_EVENTS = {
+    "CreatePolicy",
+    "CreatePolicyVersion",
+    "PutBucketPolicy",
+    "PutRolePolicy",
+    "PutUserPolicy",
+}
+FLOW_LOG_EVENTS = {"DeleteFlowLogs", "DeleteTransitGatewayFlowLogs"}
+
+
+def _contains_star(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip() == "*"
+    if isinstance(value, list):
+        return any(_contains_star(item) for item in value)
+    return False
+
+
+def _policy_allows_all(value: Any) -> bool:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(value, dict):
+        return False
+    statements = value.get("Statement")
+    if isinstance(statements, dict):
+        statements = [statements]
+    if isinstance(statements, list):
+        for statement in statements:
+            if not isinstance(statement, dict):
+                continue
+            action = statement.get("Action")
+            resource = statement.get("Resource")
+            if _contains_star(action) and (resource == "*" or _contains_star(resource)):
+                return True
+    return False
+
+
+def _request_policy(request: Any) -> Any:
+    if not isinstance(request, dict):
+        return None
+    for key, value in request.items():
+        if str(key).lower() == "policydocument":
+            return value
+    return None
 
 
 def _text(value: Any) -> str:
@@ -248,6 +302,48 @@ def audit(events: list[CloudTrailEvent], min_severity: str = "low") -> dict[str,
                     "open_security_group",
                     "high",
                     "security group ingress is open to 0.0.0.0/0 or ::/0",
+                )
+            )
+
+        error_code = _text(data.get("errorCode")).lower()
+        error_message = _text(data.get("errorMessage")).lower()
+        if error_code in DENIED_CODES or "not authorized" in error_message:
+            findings.append(
+                _finding(
+                    event,
+                    "access_denied",
+                    "medium",
+                    f"API call denied: {event_name or 'unknown event'}",
+                )
+            )
+
+        if event_source == "s3.amazonaws.com" and event_name == "DeleteBucketEncryption":
+            findings.append(
+                _finding(
+                    event,
+                    "s3_encryption_removed",
+                    "high",
+                    "default S3 bucket encryption was removed",
+                )
+            )
+
+        if event_name in POLICY_EVENTS and _policy_allows_all(_request_policy(request)):
+            findings.append(
+                _finding(
+                    event,
+                    "policy_wildcard",
+                    "high",
+                    f"policy in {event_name} grants Action * on Resource *",
+                )
+            )
+
+        if event_source == "ec2.amazonaws.com" and event_name in FLOW_LOG_EVENTS:
+            findings.append(
+                _finding(
+                    event,
+                    "flow_log_change",
+                    "medium",
+                    f"VPC flow log deleted: {event_name}",
                 )
             )
 

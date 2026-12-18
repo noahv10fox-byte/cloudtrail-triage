@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloudtrail-triage"
-version = "0.1.0"
+version = "0.2.0"
 description = "Offline triage of AWS CloudTrail JSON exports for root activity, MFA gaps, IAM changes, log tampering, public S3 access and open security groups."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,7 +46,7 @@ cloudtrail_triage = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=cloudtrail_triage --cov-branch --cov-report=term-missing --cov-fail-under=85"
+addopts = "--cov=cloudtrail_triage --cov-branch --cov-report=term-missing --cov-fail-under=90"
 pythonpath = ["src"]
 
 [tool.coverage.run]
